@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<title>Immune Defense</title>
+
+<style>
+body { margin:0; overflow:hidden; background:#0b0f14; color:white; font-family:sans-serif; }
+#ui {
+  position:absolute; right:0; top:0;
+  width:260px; height:100%;
+  background:#1a1f26; padding:10px;
+}
+button {
+  width:100%; margin:3px 0; padding:6px;
+  background:#2b313a; border:none; color:white;
+  cursor:pointer;
+}
+button:hover { background:#3a414d; }
+</style>
+</head>
+
+<body>
+<canvas id="c"></canvas>
+
+<div id="ui">
+  <h3>Mode</h3>
+  <button onclick="setSandbox()">Sandbox</button>
+  <button onclick="startSurvival()">Survival</button>
+
+  <h3>Shop</h3>
+  <button onclick="buy('cell')">Zelle (10)</button>
+  <button onclick="buy('phagocyte')">Fresszelle (30)</button>
+  <button onclick="buy('killer')">Killerzelle (50)</button>
+  <button onclick="buy('antibody')">Antikörper (40)</button>
+
+  <h3>Upgrades</h3>
+  <button onclick="upgrade('dmg')">Damage + (50)</button>
+  <button onclick="upgrade('speed')">Speed + (50)</button>
+
+  <h3>Control</h3>
+  <button onclick="paused=!paused">Pause</button>
+  <button onclick="reset()">Reset</button>
+
+  <h3>Stats</h3>
+  <div id="stats"></div>
+</div>
+
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+function resize(){
+  canvas.width = window.innerWidth - 260;
+  canvas.height = window.innerHeight;
+}
+resize();
+window.onresize = resize;
+
+// ================= STATE =================
+let entities = [];
+let paused = false;
+let mode = "sandbox";
+
+let money = 0;
+let wave = 0;
+let survivalInterval = null;
+
+const costs = {
+  cell:10,
+  phagocyte:30,
+  killer:50,
+  antibody:40
+};
+
+let upgrades = {
+  dmg:1,
+  speed:1
+};
+
+// Krankheiten
+const diseases = [
+  {name:"Virus", speed:0.8},
+  {name:"Bakterium", speed:0.5},
+  {name:"Pilz", speed:0.3},
+  {name:"Parasit", speed:0.4},
+  {name:"Supervirus", speed:1.2}
+];
+
+// ================= ENTITY =================
+class Entity {
+  constructor(x,y,type,subtype=null){
+    this.x=x; this.y=y;
+    this.type=type;
+    this.subtype=subtype;
+
+    this.vx=0; this.vy=0;
+    this.hp=100;
+
+    this.infected=false;
+    this.infectionTimer=0;
+
+    this.name = subtype ? subtype.name : type;
+
+    this.baseSpeed = {
+      cell:0.2,
+      pathogen:subtype?.speed || 0.6,
+      phagocyte:0.7,
+      killer:0.9,
+      antibody:1.2
+    }[type];
+
+    this.speed = this.baseSpeed * upgrades.speed;
+  }
+
+  findTarget(filter){
+    let best=null, dist=Infinity;
+    for(let e of entities){
+      if(e===this) continue;
+      if(!filter(e)) continue;
+      let d=(e.x-this.x)**2+(e.y-this.y)**2;
+      if(d<dist){ dist=d; best=e; }
+    }
+    return best;
+  }
+
+  move(tx,ty){
+    let len=Math.hypot(tx,ty)||1;
+    tx/=len; ty/=len;
+
+    this.vx += tx*0.3;
+    this.vy += ty*0.3;
+
+    this.vx*=0.8;
+    this.vy*=0.8;
+
+    this.x += this.vx * this.speed;
+    this.y += this.vy * this.speed;
+
+    this.x=Math.max(0,Math.min(canvas.width,this.x));
+    this.y=Math.max(0,Math.min(canvas.height,this.y));
+  }
+
+  update(){
+    let target=null;
+
+    switch(this.type){
+      case "cell":
+        if(this.infected){
+          this.infectionTimer++;
+          if(this.infectionTimer > 600){
+            spawnPathogen(this.x,this.y);
+            spawnPathogen(this.x,this.y);
+            this.hp = 0;
+          }
+        }
+        target = {x:canvas.width/2,y:canvas.height/2};
+        break;
+
+      case "pathogen":
+        target = this.findTarget(e=>e.type==="cell" && !e.infected);
+        break;
+
+      case "phagocyte":
+        target = this.findTarget(e=>e.type==="pathogen");
+        break;
+
+      case "killer":
+        target = this.findTarget(e=>e.infected);
+        break;
+
+      case "antibody":
+        target = this.findTarget(e=>e.type==="pathogen");
+        break;
+    }
+
+    if(target){
+      this.move(target.x-this.x, target.y-this.y);
+    }
+
+    // Kollision
+    for(let e of entities){
+      if(e===this) continue;
+      if(Math.hypot(e.x-this.x,e.y-this.y)<6){
+
+        if(this.type==="pathogen" && e.type==="cell" && !e.infected){
+          e.infected = true;
+        }
+
+        if(this.type==="phagocyte" && e.type==="pathogen"){
+          e.hp -= 5 * upgrades.dmg;
+          if(e.hp<=0) money+=5;
+        }
+
+        if(this.type==="killer" && e.infected){
+          e.hp -= 4 * upgrades.dmg;
+          if(e.hp<=0) money+=10;
+        }
+
+        if(this.type==="antibody" && e.type==="pathogen"){
+          e.hp -= 7 * upgrades.dmg;
+        }
+      }
+    }
+
+    if(this.hp<=0){
+      entities.splice(entities.indexOf(this),1);
+    }
+  }
+
+  draw(){
+    const colors={
+      cell:this.infected?"#aa55ff":"#55ff88",
+      pathogen:"#ff4444",
+      phagocyte:"#ffaa33",
+      killer:"#44ccff",
+      antibody:"#4488ff"
+    };
+
+    ctx.fillStyle=colors[this.type];
+    ctx.beginPath();
+    ctx.arc(this.x,this.y,5,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.fillStyle="white";
+    ctx.font="10px sans-serif";
+    ctx.fillText(this.name,this.x+6,this.y);
+  }
+}
+
+// ================= GAME =================
+function spawn(type){
+  entities.push(new Entity(
+    Math.random()*canvas.width,
+    Math.random()*canvas.height,
+    type
+  ));
+}
+
+function spawnPathogen(x,y){
+  let d=diseases[Math.floor(Math.random()*diseases.length)];
+  entities.push(new Entity(x,y,"pathogen",d));
+}
+
+function buy(type){
+  if(money < costs[type]) return;
+  money -= costs[type];
+  spawn(type);
+}
+
+function upgrade(type){
+  if(money < 50) return;
+  money -= 50;
+  upgrades[type] += 0.3;
+}
+
+// ================= MODES =================
+function setSandbox(){
+  reset();
+  mode="sandbox";
+  money = 999;
+}
+
+function startSurvival(){
+  reset();
+  mode="survival";
+  money = 100;
+  wave = 0;
+
+  survivalInterval = setInterval(()=>{
+    wave++;
+    for(let i=0;i<wave*4;i++){
+      spawnPathogen(
+        Math.random()<0.5?0:canvas.width,
+        Math.random()*canvas.height
+      );
+    }
+  },10000);
+}
+
+function reset(){
+  entities=[];
+  money=0;
+  wave=0;
+
+  if(survivalInterval){
+    clearInterval(survivalInterval);
+    survivalInterval=null;
+  }
+}
+
+// ================= LOOP =================
+function loop(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  if(!paused){
+    for(let e of [...entities]) e.update();
+  }
+
+  for(let e of entities) e.draw();
+
+  document.getElementById("stats").innerHTML =
+    `Mode: ${mode}<br>
+     Money: ${money}<br>
+     Wave: ${wave}<br>
+     DMG: x${upgrades.dmg.toFixed(1)}<br>
+     Speed: x${upgrades.speed.toFixed(1)}`;
+
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
